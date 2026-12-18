@@ -48,10 +48,11 @@ public class SqlCreateTriggerTool implements Tool {
     public JsonObject getToolDefinition() {
         JsonObject definition = new JsonObject();
         definition.addProperty("name", "sql_create_trigger");
-        definition.addProperty("description", "Create or replace a table trigger in the Firebird 3 database " +
-                "(SQL dialect 1). Uses CREATE OR ALTER. In the body use NEW.column / OLD.column to access " +
+        definition.addProperty("description", "Create or replace a table trigger in the Firebird database. " +
+                "Uses CREATE OR ALTER. In the body use NEW.column / OLD.column to access " +
                 "row values. For BEFORE INSERT generation of IDs use GEN_ID(generator, 1). " +
-                "Body should contain statements WITHOUT BEGIN/END.");
+                "Body should contain statements WITHOUT BEGIN/END. " +
+                ToolSupport.dialectNote(server.getDbDialect()));
         definition.add("inputSchema", new ToolSupport.Schema()
                 .str("name", "Trigger name")
                 .str("table", "Target table name")

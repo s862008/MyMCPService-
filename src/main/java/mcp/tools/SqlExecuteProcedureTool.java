@@ -5,6 +5,7 @@ import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import mcp.McpServer;
 import mcp.SqlSafety;
+import mcp.db.FirebirdDb;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -18,6 +19,7 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.ScheduledFuture;
 
 /**
  * Инструмент sql_execute_procedure — вызов хранимой процедуры с параметрами.
@@ -96,52 +98,60 @@ public class SqlExecuteProcedureTool implements Tool {
             // и гигантского RETURNING-набора.
             server.getDb().applyLimits(call, server.getMaxProcRows());
 
-            // Установка параметров по порядку
-            for (int i = 0; i < params.size(); i++) {
-                Object p = params.get(i);
-                if (p == null) {
-                    call.setNull(i + 1, Types.NULL);
-                } else if (p instanceof Number) {
-                    call.setObject(i + 1, p);
-                } else {
-                    call.setObject(i + 1, p.toString());
-                }
-            }
-
-            boolean hasResultSet = call.execute();
-            conn.commit();
-
-            Map<String, Object> result = new HashMap<>();
-            result.put("success", true);
-            result.put("procedure", proc);
-
-            if (hasResultSet) {
-                // Процедура с RETURNS — читаем выходной набор
-                try (ResultSet rs = call.getResultSet()) {
-                    ResultSetMetaData md = rs.getMetaData();
-                    int cols = md.getColumnCount();
-                    String[] names = new String[cols];
-                    for (int i = 1; i <= cols; i++) names[i - 1] = md.getColumnLabel(i).trim();
-
-                    List<Map<String, Object>> rows = new ArrayList<>();
-                    int count = 0;
-                    while (rs.next() && count < server.getMaxProcRows()) {
-                        Map<String, Object> row = new HashMap<>();
-                        for (int i = 0; i < cols; i++) {
-                            Object v = rs.getObject(i + 1);
-                            row.put(names[i], v instanceof String ? ((String) v).trim() : v);
-                        }
-                        rows.add(row);
-                        count++;
+            // Страховка поверх setQueryTimeout: принудительный cancel по таймауту
+            // (Jaybird не всегда прерывает выполнение сам — см. logs).
+            ScheduledFuture<?> watchdog = server.getDb().armTimeoutWatchdog(call);
+            try {
+                // Установка параметров по порядку
+                for (int i = 0; i < params.size(); i++) {
+                    Object p = params.get(i);
+                    if (p == null) {
+                        call.setNull(i + 1, Types.NULL);
+                    } else if (p instanceof Number) {
+                        call.setObject(i + 1, p);
+                    } else {
+                        call.setObject(i + 1, p.toString());
                     }
-                    result.put("rows", rows);
-                    result.put("rowCount", count);
                 }
-            } else {
-                result.put("message", "Procedure executed successfully (no result set)");
-            }
 
-            return ToolSupport.okJson(result);
+                boolean hasResultSet = call.execute();
+                conn.commit();
+
+                Map<String, Object> result = new HashMap<>();
+                result.put("success", true);
+                result.put("procedure", proc);
+
+                if (hasResultSet) {
+                    // Процедура с RETURNS — читаем выходной набор
+                    try (ResultSet rs = call.getResultSet()) {
+                        ResultSetMetaData md = rs.getMetaData();
+                        int cols = md.getColumnCount();
+                        String[] names = new String[cols];
+                        for (int i = 1; i <= cols; i++) names[i - 1] = md.getColumnLabel(i).trim();
+
+                        List<Map<String, Object>> rows = new ArrayList<>();
+                        int count = 0;
+                        while (rs.next() && count < server.getMaxProcRows()) {
+                            Map<String, Object> row = new HashMap<>();
+                            for (int i = 0; i < cols; i++) {
+                                Object v = rs.getObject(i + 1);
+                                row.put(names[i], v instanceof String ? ((String) v).trim() : v);
+                            }
+                            rows.add(row);
+                            count++;
+                        }
+                        result.put("rows", rows);
+                        result.put("rowCount", count);
+                    }
+                } else {
+                    result.put("message", "Procedure executed successfully (no result set)");
+                }
+
+                return ToolSupport.okJson(result);
+
+            } finally {
+                FirebirdDb.disarmTimeoutWatchdog(watchdog);
+            }
 
         } catch (SQLException e) {
             throw ToolSupport.wrapSql(logger, "Procedure execution error", "Call: " + sql, e);

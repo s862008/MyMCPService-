@@ -12,8 +12,13 @@ MCP-сервер `firebird` предоставляет инструменты д
 
 - **Есть BOOLEAN**: `INSERT INTO T (FLAG) VALUES (TRUE)` / `WHERE FLAG = TRUE`.
   Не используйте 0/1 — это другой стиль, в диалекте 3 он вызовет ошибку приведения.
-- **TIMESTAMP содержит дату И время**; отдельного DATE-типа для новых таблиц
-  лучше не создавать — используйте TIMESTAMP.
+- **TIMESTAMP содержит дату И время**; DATE — **отдельный тип**, который хранит только дату.
+  Для новых таблиц предпочитайте TIMESTAMP.
+- **DATE ≠ TIMESTAMP: в UNION они несовместимы.** Firebird не приводит их друг к другу:
+  `SELECT DATA FROM A UNION ALL SELECT CAST(DT AS DATE) FROM B` → ошибка
+  `Datatypes are not comparable in expression UNION` (в диалекте 1 её не бывает,
+  т.к. там DATE — синоним TIMESTAMP). Приводите обе ветки к одному типу:
+  `CAST(... AS TIMESTAMP)` или `CAST(... AS DATE)` в обеих ветках.
 - **Регистрозависимые имена**: `CREATE TABLE "myTable"` создаёт имя строго
   `"myTable"` и обращаться к нему надо только в кавычках. Без кавычек имена
   приводятся к ВЕРХНЕМУ регистру, как обычно. Не смешивайте стили.

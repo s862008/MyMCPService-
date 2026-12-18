@@ -418,19 +418,57 @@ public final class SqlSafety {
             return "Table or view does not exist. Call sql_list_tables and use an exact name "
                  + "from its result (Firebird object names are UPPER_CASE by default unless quoted).";
         }
+        // Диалект 1: неподдерживаемые типы данных. Firebird сообщает их как -104
+        // («Client SQL dialect 1 does not support reference to BIGINT datatype»),
+        // поэтому проверяем ДО общей ветки синтаксиса — иначе агент получает
+        // бесполезный совет про LIMIT/FIRST вместо конкретного типа.
+        if (t.contains("does not support reference to")) {
+            if (t.contains("bigint")) {
+                return "BIGINT is not available in SQL dialect 1. Use INTEGER for 32-bit values "
+                     + "or DOUBLE PRECISION for floating numbers; for identifiers beyond 2^31 "
+                     + "store them as VARCHAR/NUMERIC(18).";
+            }
+            if (t.contains("date")) {
+                return "SQL dialect 1 has no standalone DATE type and rejects the DATE '...' literal. "
+                     + "Use CURRENT_TIMESTAMP instead of CURRENT_DATE, and CAST('DD.MM.YYYY' AS DATE) "
+                     + "for a date value. Note: in dialect 1 CAST(x AS DATE) is the same as TIMESTAMP — "
+                     + "it does NOT truncate the time part.";
+            }
+            if (t.contains("boolean") || t.contains("int128") || t.contains("decfloat")
+                    || t.contains("time zone")) {
+                return "This data type is not available in SQL dialect 1. Supported types: "
+                     + "SMALLINT, INTEGER, FLOAT, DOUBLE PRECISION, NUMERIC/DECIMAL, CHAR, VARCHAR, "
+                     + "DATE, TIMESTAMP, BLOB. Use SMALLINT 0/1 instead of BOOLEAN.";
+            }
+            return "The statement uses a data type that SQL dialect 1 does not support. "
+                 + "Check the column types with sql_describe_table and keep to dialect-1 types.";
+        }
+        // UNION с несовместимыми типами. В диалекте 3 DATE и TIMESTAMP — РАЗНЫЕ типы
+        // и Firebird не приводит их друг к другу; в диалекте 1 DATE — синоним TIMESTAMP,
+        // поэтому там ошибки нет. Проверяем ДО общей ветки -104, чтобы агент не получил
+        // общий совет про LIMIT вместо подсказки про типы.
+        if (t.contains("datatypes are not comparable") || t.contains("not comparable in expression")) {
+            return "UNION branches have incompatible data types. This depends on the session dialect: "
+                 + "in dialect 1 DATE is a synonym of TIMESTAMP (compatible), in dialect 3 they are "
+                 + "distinct types and are not auto-converted. Check the real column types with "
+                 + "sql_describe_table and CAST both UNION branches to one type — or remove the CAST "
+                 + "if both columns are already TIMESTAMP.";
+        }
         // -104 / -105 syntax
         if (sqlCode == -104 || sqlCode == -105 || t.contains("invalid token")
                 || t.contains("unexpected end of command")) {
-            return "Syntax error. Common Firebird pitfalls: no LIMIT (use FIRST n), "
-                 + "no CREATE TABLE IF NOT EXISTS, no CURRENT_DATE in SQL dialect 1 "
-                 + "(use CURRENT_TIMESTAMP). Validate the fixed statement with sql_explain before re-running.";
+            return "Syntax error. Common Firebird dialect-1 pitfalls: no LIMIT (use FIRST n), "
+                 + "no CREATE TABLE IF NOT EXISTS, no CURRENT_DATE (use CURRENT_TIMESTAMP), "
+                 + "no LENGTH() for strings (use CHAR_LENGTH), no BOOLEAN, no BIGINT. "
+                 + "Validate the fixed statement with sql_explain before re-running.";
         }
         // -303 / -305 conversion
         if (sqlCode == -303 || t.contains("conversion error")
                 || sqlCode == -305 || t.contains("arithmetic exception")) {
             return "Data type conversion error. Check column types via sql_describe_table: "
                  + "compare numeric columns without quotes, string literals in single quotes, "
-                 + "dates as DATE '2026-01-01' or CAST(...).";
+                 + "and date literals as CAST('DD.MM.YYYY' AS DATE) — the DATE '...' literal syntax "
+                 + "is rejected in SQL dialect 1.";
         }
         // -802 uniqueness / constraint
         if (sqlCode == -802 || t.contains("violation of primary or unique key")) {

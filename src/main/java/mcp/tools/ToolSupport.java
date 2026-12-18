@@ -65,6 +65,33 @@ public final class ToolSupport {
         return new RuntimeException(e.getMessage(), e);
     }
 
+    /**
+     * Подсказка о синтаксисе текущего диалекта для описания инструмента.
+     *
+     * <p>Описания читает ИИ-агент: если подключение идёт диалектом 1,
+     * он должен знать, что нет LIMIT/BIGINT/BOOLEAN, что DATE = TIMESTAMP
+     * и что литерал {@code DATE '...'} запрещён. Иначе агент копирует
+     * синтаксис диалекта 3 и получает -104.</p>
+     *
+     * @param dialect SQL-диалект соединения (0=interop, 1=legacy, 3=modern)
+     */
+    public static String dialectNote(int dialect) {
+        if (dialect == 1) {
+            return "SESSION DIALECT 1 restrictions: no LIMIT (use FIRST n / SKIP m); no BIGINT, "
+                 + "BOOLEAN, INT128, DECFLOAT; no DATE type — DATE is a synonym of TIMESTAMP and "
+                 + "CAST(x AS DATE) does NOT truncate time; the DATE '...' literal is rejected "
+                 + "(use CAST('DD.MM.YYYY' AS DATE)); use CURRENT_TIMESTAMP, not CURRENT_DATE; "
+                 + "use CHAR_LENGTH, not LENGTH; no CREATE TABLE IF NOT EXISTS.";
+        }
+        if (dialect == 3) {
+            return "SESSION DIALECT 3: BOOLEAN, BIGINT, DECFLOAT are available; DATE and TIMESTAMP "
+                 + "are distinct types and are not auto-converted — cast both UNION branches to the "
+                 + "same type. LIMIT is still not supported (use FIRST/SKIP).";
+        }
+        return "SESSION DIALECT " + dialect + ": mixed (interop) mode — prefer explicit CAST and "
+             + "avoid dialect-specific constructs; LIMIT is not supported (use FIRST/SKIP).";
+    }
+
     /** Первый непустой список строк из результата executeQuery ("rows"). */
     @SuppressWarnings("unchecked")
     public static List<Map<String, Object>> rowsOf(Map<String, Object> result) {

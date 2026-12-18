@@ -36,7 +36,7 @@ public class SqlWriteTool implements Tool {
     public JsonObject getToolDefinition() {
         JsonObject definition = new JsonObject();
         definition.addProperty("name", "sql_execute");
-        definition.addProperty("description", "Execute a write SQL statement on the Firebird 3 database (SQL dialect 1): " +
+        definition.addProperty("description", "Execute a write SQL statement on the Firebird database: " +
                 "INSERT, UPDATE, DELETE, MERGE; DDL: CREATE/ALTER/DROP for TABLE, INDEX, VIEW, " +
                 "TRIGGER, PROCEDURE, FUNCTION, PACKAGE, SEQUENCE, GENERATOR; " +
                 "GRANT/REVOKE; EXECUTE PROCEDURE/BLOCK. " +
@@ -44,7 +44,8 @@ public class SqlWriteTool implements Tool {
                 "(pass the whole statement, it is executed as-is). " +
                 "This tool is also the universal fallback when a specialized tool is unavailable. " +
                 "Changes are committed immediately. " +
-                "IMPORTANT: DDL operations cannot be rolled back.");
+                "IMPORTANT: DDL operations cannot be rolled back. " +
+                ToolSupport.dialectNote(server.getDbDialect()));
         definition.add("inputSchema", new ToolSupport.Schema()
                 .str("query", "SQL write statement to execute")
                 .required("query")

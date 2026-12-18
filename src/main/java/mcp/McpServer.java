@@ -178,6 +178,9 @@ public class McpServer {
         JsonObject serverInfo = new JsonObject();
         serverInfo.addProperty("name", "firebird-mcp-server");
         serverInfo.addProperty("version", "1.0.0");
+        // Диалект виден агенту с первого сообщения: набор допустимого синтаксиса
+        // в диалектах 1 и 3 различается (DATE/TIMESTAMP, BIGINT, BOOLEAN).
+        serverInfo.addProperty("sqlDialect", config.dbDialect);
 
         // Версия протокола MCP; клиенты (Koda/Claude) сверяют совместимость по ней
         result.addProperty("protocolVersion", "2024-11-05");
@@ -419,5 +422,17 @@ public class McpServer {
     /** Лимит строк для SELECT (из [app] max_query_rows). */
     public int getMaxQueryRows() {
         return config.maxQueryRows;
+    }
+
+    /**
+     * SQL-диалект текущего подключения (из [database] dialect).
+     *
+     * <p>Нужен инструментам для описаний: набор допустимого синтаксиса
+     * в диалектах 1 и 3 различается (DATE/TIMESTAMP, BIGINT, BOOLEAN,
+     * CURRENT_DATE), поэтому текст описания должен соответствовать
+     * фактическому подключению, а не быть захардкоженным.</p>
+     */
+    public int getDbDialect() {
+        return config.dbDialect;
     }
 }

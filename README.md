@@ -24,14 +24,21 @@ dialect = 1   ; 0 = Interop, 1 = старый стандарт, 3 = соврем
 | Диалект | Особенности для агента |
 |---|---|
 | **0 (Interop)** | Наследие dBASE/FoxPro. Практически не используется. |
-| **1** | Нет BOOLEAN (SMALLINT 0/1); DATE и TIMESTAMP разделены; имена только ВЕРХНЕГО регистра; пустая строка = NULL. |
-| **3** | Есть BOOLEAN; TIMESTAMP с датой и временем; имена чувствительны к регистру в кавычках; полноценный BIGINT/VARCHAR(32765). |
+| **1** | Нет BOOLEAN (SMALLINT 0/1); **DATE — синоним TIMESTAMP** (CAST AS DATE время не отсекает, литерал `DATE '...'` запрещён); нет BIGINT/INT128/DECFLOAT; нет `LENGTH()` (только `CHAR_LENGTH`); имена только ВЕРХНЕГО регистра; пустая строка = NULL. |
+| **3** | Есть BOOLEAN; DATE и TIMESTAMP — **разные** типы (в UNION требуют приведения); имена чувствительны к регистру в кавычках; полноценный BIGINT/VARCHAR(32765). |
 
 **Важно:** код сервера НЕ содержит жёстких ограничений по диалекту —
 все запросы к системным таблицам (RDB$RELATIONS, RDB$PROCEDURES и др.)
 универсальны для диалектов 0/1/3. Различия проявляются только в SQL,
 который пишет LLM-агент, — для этого предусмотрены отдельные skills
 (см. `.koda/skills/`).
+
+Диалект передаётся агенту программно, а не только через skills:
+`serverInfo.sqlDialect` в ответе `initialize` и хвост описаний
+`sql_query` / `sql_execute` / `sql_explain` / `sql_create_*`
+(формируется `ToolSupport.dialectNote()` из `[database] dialect`).
+Поэтому при смене диалекта в конфиге описания инструментов обновляются
+автоматически — править тексты в коде не нужно.
 
 ### Особенности перехода FB3 → FB4/FB5
 
@@ -290,7 +297,7 @@ java -jar target/firebird-mcp-server.jar
 
 | Параметр | По умолчанию | Описание |
 |---|---|---|
-| `query_timeout_sec` | `30` | `Statement.setQueryTimeout()` — прерывает зависшие запросы (Full Table Scan, декартово произведение). `0` — отключить (не рекомендуется). |
+| `query_timeout_sec` | `60` | `Statement.setQueryTimeout()` + watchdog-таймер (`Statement.cancel()`) — прерывает зависшие запросы (Full Table Scan, декартово произведение). `0` — отключить (не рекомендуется). |
 | `max_query_rows` | `10000` | `Statement.setMaxRows()` — ограничение выборки SELECT на уровне драйвера. Результат содержит `truncated: true`, если обрезан. |
 | `max_proc_rows` | `1000` | Лимит строк результата хранимой процедуры (RETURNS). |
 
@@ -298,7 +305,7 @@ java -jar target/firebird-mcp-server.jar
 
 ```ini
 [security]
-query_timeout_sec = 30
+query_timeout_sec = 60
 block_ddl = false
 block_drop = false
 require_where = true

@@ -39,8 +39,10 @@ public class SqlExplainTool implements Tool {
         definition.addProperty("name", "sql_explain");
         definition.addProperty("description", "Validate a SELECT statement without returning data " +
                 "(wraps it in 'WHERE 1=0') and fetch the Firebird execution plan from MON$REQUESTS/MON$STATEMENTS " +
-                "monitoring tables. Use to check syntax, verify object names, and inspect which indexes " +
-                "the optimizer picks. Errors report exactly what is wrong with the SQL.");
+                "monitoring tables. Use to check syntax, verify object names, catch UNION type " +
+                "incompatibilities (DATE vs TIMESTAMP differ in dialect 3) and inspect which indexes " +
+                "the optimizer picks. Errors report exactly what is wrong with the SQL. " +
+                ToolSupport.dialectNote(server.getDbDialect()));
         definition.add("inputSchema", new ToolSupport.Schema()
                 .str("query", "SELECT statement to validate and explain")
                 .required("query")

@@ -9,6 +9,10 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.TimeUnit;
 
 /**
  * Доступ к базе данных Firebird 3 (SQL-диалект 1).
@@ -25,6 +29,24 @@ import java.util.Map;
 public class FirebirdDb {
 
     private static final Logger logger = LoggerFactory.getLogger(FirebirdDb.class);
+
+    /**
+     * Сторожевой таймер отмены запросов.
+     *
+     * <p>Зачем нужен: {@code Statement.setQueryTimeout} у Jaybird не гарантирует
+     * прерывание — в логах были запросы, висевшие 3–7 минут при лимите 30 сек
+     * (полный скан по {@code LIKE '%...%'}). Watchdog вызывает {@code cancel()}
+     * из отдельного потока и реально обрывает выполнение.</p>
+     *
+     * <p>Один демон-поток на процесс: задач ровно столько, сколько одновременно
+     * выполняющихся запросов.</p>
+     */
+    private static final ScheduledExecutorService TIMEOUT_WATCHDOG =
+            Executors.newSingleThreadScheduledExecutor(r -> {
+                Thread t = new Thread(r, "mcp-query-watchdog");
+                t.setDaemon(true);
+                return t;
+            });
 
     private final String url;
     private final String user;
@@ -110,6 +132,37 @@ public class FirebirdDb {
     }
 
     /**
+     * Постановка Statement под сторожевой таймер.
+     *
+     * <p>Дублирует {@code setQueryTimeout} на уровне приложения: если драйвер
+     * не прервал выполнение, watchdog принудительно вызывает {@link Statement#cancel()}.
+     * Возвращённую задачу ОБЯЗАТЕЛЬНО снимать через {@link #disarmTimeoutWatchdog}
+     * в finally — иначе она отменит уже завершённый statement (безвредно,
+     * но лишний лог).</p>
+     *
+     * @param stmt Statement/PreparedStatement/CallableStatement перед execute
+     * @return задача watchdog или null, если таймаут отключён (query_timeout_sec=0)
+     */
+    public ScheduledFuture<?> armTimeoutWatchdog(Statement stmt) {
+        if (queryTimeoutSec <= 0) return null;
+        return TIMEOUT_WATCHDOG.schedule(() -> {
+            try {
+                stmt.cancel();
+                logger.warn("Query cancelled by watchdog after {} sec (query_timeout_sec)", queryTimeoutSec);
+            } catch (Exception e) {
+                logger.debug("Watchdog cancel failed: {}", e.getMessage());
+            }
+        }, queryTimeoutSec, TimeUnit.SECONDS);
+    }
+
+    /** Снятие задачи watchdog (идемпотентно, null допустим). */
+    public static void disarmTimeoutWatchdog(ScheduledFuture<?> watchdog) {
+        if (watchdog != null) {
+            watchdog.cancel(false);
+        }
+    }
+
+    /**
      * Выполнение SELECT с защитными лимитами из конфигурации.
      *
      * @return map с ключами:
@@ -130,53 +183,59 @@ public class FirebirdDb {
             // наружу, — это позволяет честно сообщить агенту о truncation.
             applyLimits(stmt, maxQueryRows > 0 ? maxQueryRows + 1 : 0);
 
-            int limit = maxQueryRows > 0 ? maxQueryRows : Integer.MAX_VALUE;
-            boolean truncated = false;
+            // Страховка поверх setQueryTimeout: принудительный cancel по таймауту.
+            ScheduledFuture<?> watchdog = armTimeoutWatchdog(stmt);
+            try {
+                int limit = maxQueryRows > 0 ? maxQueryRows : Integer.MAX_VALUE;
+                boolean truncated = false;
 
-            try (ResultSet rs = stmt.executeQuery(sql)) {
-                ResultSetMetaData metaData = rs.getMetaData();
-                int columnCount = metaData.getColumnCount();
+                try (ResultSet rs = stmt.executeQuery(sql)) {
+                    ResultSetMetaData metaData = rs.getMetaData();
+                    int columnCount = metaData.getColumnCount();
 
-                // Имена колонок: getColumnLabel учитывает AS-алиасы.
-                // trim() — в диалекте 1 имена системных таблиц (RDB$...) padding'ятся пробелами.
-                String[] columnNames = new String[columnCount];
-                for (int i = 1; i <= columnCount; i++) {
-                    columnNames[i - 1] = metaData.getColumnLabel(i).trim();
-                }
-
-                List<Map<String, Object>> rows = new ArrayList<>();
-                int rowCount = 0;
-                while (rs.next()) {
-                    if (rowCount >= limit) {
-                        // Одна лишняя попытка next() ниже покажет, что строк больше.
-                        truncated = true;
-                        break;
+                    // Имена колонок: getColumnLabel учитывает AS-алиасы.
+                    // trim() — в диалекте 1 имена системных таблиц (RDB$...) padding'ятся пробелами.
+                    String[] columnNames = new String[columnCount];
+                    for (int i = 1; i <= columnCount; i++) {
+                        columnNames[i - 1] = metaData.getColumnLabel(i).trim();
                     }
-                    Map<String, Object> row = new HashMap<>();
-                    for (int i = 0; i < columnCount; i++) {
-                        Object value = rs.getObject(i + 1);
-                        if (value instanceof String) {
-                            // CHAR(n) в Firebird дополняется пробелами до n символов — срезаем.
-                            value = ((String) value).trim();
+
+                    List<Map<String, Object>> rows = new ArrayList<>();
+                    int rowCount = 0;
+                    while (rs.next()) {
+                        if (rowCount >= limit) {
+                            // Одна лишняя попытка next() ниже покажет, что строк больше.
+                            truncated = true;
+                            break;
                         }
-                        row.put(columnNames[i], value);
+                        Map<String, Object> row = new HashMap<>();
+                        for (int i = 0; i < columnCount; i++) {
+                            Object value = rs.getObject(i + 1);
+                            if (value instanceof String) {
+                                // CHAR(n) в Firebird дополняется пробелами до n символов — срезаем.
+                                value = ((String) value).trim();
+                            }
+                            row.put(columnNames[i], value);
+                        }
+                        rows.add(row);
+                        rowCount++;
                     }
-                    rows.add(row);
-                    rowCount++;
+
+                    if (truncated) {
+                        logger.warn("Query result truncated at {} rows (max_query_rows)", limit);
+                    }
+
+                    Map<String, Object> result = new HashMap<>();
+                    result.put("columns", columnNames);
+                    result.put("rows", rows);
+                    result.put("rowCount", rowCount);
+                    result.put("truncated", truncated);
+
+                    logger.debug("Query returned {} rows", rowCount);
+                    return result;
                 }
-
-                if (truncated) {
-                    logger.warn("Query result truncated at {} rows (max_query_rows)", limit);
-                }
-
-                Map<String, Object> result = new HashMap<>();
-                result.put("columns", columnNames);
-                result.put("rows", rows);
-                result.put("rowCount", rowCount);
-                result.put("truncated", truncated);
-
-                logger.debug("Query returned {} rows", rowCount);
-                return result;
+            } finally {
+                disarmTimeoutWatchdog(watchdog);
             }
         }
     }
@@ -206,44 +265,49 @@ public class FirebirdDb {
                 if (queryTimeoutSec > 0) {
                     stmt.setQueryTimeout(queryTimeoutSec);
                 }
-                boolean hasResults = stmt.execute(sql);
-                int rowsAffected = stmt.getUpdateCount(); // -1 для DDL/без счётчика
+                ScheduledFuture<?> watchdog = armTimeoutWatchdog(stmt);
+                try {
+                    boolean hasResults = stmt.execute(sql);
+                    int rowsAffected = stmt.getUpdateCount(); // -1 для DDL/без счётчика
 
-                conn.commit(); // DDL после этого уже не откатить — это ожидаемое поведение
+                    conn.commit(); // DDL после этого уже не откатить — это ожидаемое поведение
 
-                Map<String, Object> result = new HashMap<>();
-                result.put("success", true);
-                result.put("rowsAffected", rowsAffected);
-                result.put("message", "Execution successful");
+                    Map<String, Object> result = new HashMap<>();
+                    result.put("success", true);
+                    result.put("rowsAffected", rowsAffected);
+                    result.put("message", "Execution successful");
 
-                // Некоторые запросы (EXECUTE PROCEDURE c RETURNING ...) возвращают строки
-                if (hasResults) {
-                    try (ResultSet rs = stmt.getResultSet()) {
-                        if (rs != null) {
-                            ResultSetMetaData metaData = rs.getMetaData();
-                            int columnCount = metaData.getColumnCount();
-                            String[] columnNames = new String[columnCount];
-                            for (int i = 1; i <= columnCount; i++) {
-                                columnNames[i - 1] = metaData.getColumnLabel(i).trim();
-                            }
-                            List<Map<String, Object>> rows = new ArrayList<>();
-                            int rowCount = 0;
-                            while (rs.next() && rowCount < 1000) {
-                                Map<String, Object> row = new HashMap<>();
-                                for (int i = 0; i < columnCount; i++) {
-                                    row.put(columnNames[i], rs.getObject(i + 1));
+                    // Некоторые запросы (EXECUTE PROCEDURE c RETURNING ...) возвращают строки
+                    if (hasResults) {
+                        try (ResultSet rs = stmt.getResultSet()) {
+                            if (rs != null) {
+                                ResultSetMetaData metaData = rs.getMetaData();
+                                int columnCount = metaData.getColumnCount();
+                                String[] columnNames = new String[columnCount];
+                                for (int i = 1; i <= columnCount; i++) {
+                                    columnNames[i - 1] = metaData.getColumnLabel(i).trim();
                                 }
-                                rows.add(row);
-                                rowCount++;
+                                List<Map<String, Object>> rows = new ArrayList<>();
+                                int rowCount = 0;
+                                while (rs.next() && rowCount < 1000) {
+                                    Map<String, Object> row = new HashMap<>();
+                                    for (int i = 0; i < columnCount; i++) {
+                                        row.put(columnNames[i], rs.getObject(i + 1));
+                                    }
+                                    rows.add(row);
+                                    rowCount++;
+                                }
+                                result.put("rows", rows);
+                                result.put("rowCount", rowCount);
                             }
-                            result.put("rows", rows);
-                            result.put("rowCount", rowCount);
                         }
                     }
-                }
 
-                logger.debug("Update successful, rows affected: {}", rowsAffected);
-                return result;
+                    logger.debug("Update successful, rows affected: {}", rowsAffected);
+                    return result;
+                } finally {
+                    disarmTimeoutWatchdog(watchdog);
+                }
             } catch (SQLException e) {
                 // Ошибка DML — откатываем транзакцию, чтобы не оставить половину изменений.
                 try { conn.rollback(); } catch (SQLException ignored) {}

@@ -50,9 +50,10 @@ public class SqlProcedureTool implements Tool {
     public JsonObject getToolDefinition() {
         JsonObject definition = new JsonObject();
         definition.addProperty("name", "sql_create_procedure");
-        definition.addProperty("description", "Create (or replace) a stored procedure in the Firebird 3 database " +
-                "(SQL dialect 1). Uses CREATE OR ALTER, so re-running replaces the existing procedure. " +
-                "Body should contain SQL statements WITHOUT the surrounding BEGIN/END.");
+        definition.addProperty("description", "Create (or replace) a stored procedure in the Firebird database. " +
+                "Uses CREATE OR ALTER, so re-running replaces the existing procedure. " +
+                "Body should contain SQL statements WITHOUT the surrounding BEGIN/END. " +
+                ToolSupport.dialectNote(server.getDbDialect()));
         definition.add("inputSchema", new ToolSupport.Schema()
                 .str("name", "Procedure name (letters, digits, underscore, $)")
                 .str("parameters", "Input parameters declaration, e.g. 'IN_ID INTEGER, IN_NAME VARCHAR(50)'. Optional.")

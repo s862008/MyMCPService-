@@ -37,9 +37,12 @@ public class SqlReadTool implements Tool {
     public JsonObject getToolDefinition() {
         JsonObject definition = new JsonObject();
         definition.addProperty("name", "sql_query");
-        definition.addProperty("description", "Execute a SELECT query to read data from the Firebird 3 database (SQL dialect 1). " +
-                "Only SELECT statements are allowed. Note: Firebird uses FIRST/SKIP instead of LIMIT " +
-                "(e.g. 'SELECT FIRST 10 * FROM TABLE').");
+        // Описание читает LLM: диалект и его ограничения подставляются из конфигурации,
+        // чтобы агент не копировал синтаксис другого диалекта.
+        definition.addProperty("description", "Execute a SELECT query to read data from the Firebird database. " +
+                "Only SELECT statements are allowed (WITH ... SELECT is also allowed). " +
+                "Firebird uses FIRST/SKIP instead of LIMIT (e.g. 'SELECT FIRST 10 * FROM TABLE'). " +
+                ToolSupport.dialectNote(server.getDbDialect()));
         definition.add("inputSchema", new ToolSupport.Schema()
                 .str("query", "SQL SELECT query to execute")
                 .required("query")

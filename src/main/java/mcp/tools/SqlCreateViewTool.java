@@ -40,9 +40,10 @@ public class SqlCreateViewTool implements Tool {
     public JsonObject getToolDefinition() {
         JsonObject definition = new JsonObject();
         definition.addProperty("name", "sql_create_view");
-        definition.addProperty("description", "Create or replace a view in the Firebird 3 database " +
-                "(SQL dialect 1). Uses CREATE OR ALTER, so re-running replaces the existing view. " +
-                "The query must be a SELECT statement. Column aliases in the SELECT define view column names.");
+        definition.addProperty("description", "Create or replace a view in the Firebird database. " +
+                "Uses CREATE OR ALTER, so re-running replaces the existing view. " +
+                "The query must be a SELECT statement. Column aliases in the SELECT define view column names. " +
+                ToolSupport.dialectNote(server.getDbDialect()));
         definition.add("inputSchema", new ToolSupport.Schema()
                 .str("name", "View name (letters, digits, underscore, $)")
                 .str("query", "SELECT statement that defines the view (without trailing semicolon)")
